@@ -568,7 +568,7 @@ impl<'w, 's> MoveAndSlide<'w, 's> {
                 // Depenetration still uses just the normal skin width.
                 skin_width * 2.0,
                 filter,
-                |_, contact_point, mut normal| {
+                |entity, contact_point, mut normal| {
                     // Check if this plane is nearly parallel to an existing one.
                     // This can help prune redundant planes for velocity clipping.
                     for existing_normal in planes.iter_mut() {
@@ -589,7 +589,7 @@ impl<'w, 's> MoveAndSlide<'w, 's> {
 
                     // Call the user-defined hit callback.
                     let hit_response = on_hit(MoveAndSlideHitData {
-                        entity: sweep_hit.entity,
+                        entity,
                         point: contact_point.point,
                         normal: &mut normal,
                         collision_distance: sweep_hit.collision_distance,
