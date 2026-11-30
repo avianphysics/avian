@@ -202,7 +202,7 @@ pub fn transform_to_position(
     };
 
     // If the `GlobalTransform` translation and `Position` differ by less than 0.01 mm, we ignore the change.
-    let distance_tolerance = length_unit.real() * 1e-5;
+    let distance_tolerance = length_unit.0 * 1e-5;
 
     let last_physics_tick = last_physics_tick.0;
 
@@ -225,12 +225,18 @@ pub fn transform_to_position(
                 );
             if !position_changed {
                 #[cfg(feature = "2d")]
-                let transform_translation = affine.translation.truncate().real();
+                let transform_translation = affine.translation.truncate();
                 #[cfg(feature = "3d")]
-                let transform_translation = Vec3::from(affine.translation).real();
+                let transform_translation = Vec3::from(affine.translation);
 
-                if position.abs_diff_ne(&transform_translation, distance_tolerance) {
-                    position.0 = transform_translation;
+                // `position_to_transform` writes `Position` to `Transform` in single precision.
+                // Compare in single precision, so that the rounding of an `f64` `Position`
+                // is not mistaken for a change of `Transform`.
+                if position
+                    .f32()
+                    .abs_diff_ne(&transform_translation, distance_tolerance)
+                {
+                    position.0 = transform_translation.real();
                 }
             }
 
