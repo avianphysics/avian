@@ -1,3 +1,5 @@
+#[cfg(feature = "f64")]
+use crate::math::Real;
 use crate::{physics_transform::PhysicsTransformConfig, prelude::*};
 #[cfg(feature = "3d")]
 use approx::assert_relative_eq;
@@ -264,4 +266,102 @@ fn test_init_transforms_basics() {
             assert!(app.world().get::<Rotation>(e_7_without_rb).is_none());
         }
     }
+}
+
+/// Creates an app with a fixed time step of `1/64` s and no gravity.
+#[cfg(feature = "f64")]
+fn create_app() -> App {
+    use bevy::time::TimeUpdateStrategy;
+    use core::time::Duration;
+
+    const TIMESTEP: f32 = 1.0 / 64.0;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        PhysicsPlugins::default(),
+        bevy::asset::AssetPlugin::default(),
+        #[cfg(all(feature = "collider-from-mesh", feature = "default-collider"))]
+        bevy::mesh::MeshPlugin,
+        #[cfg(feature = "bevy_scene")]
+        bevy::scene::ScenePlugin,
+    ));
+    app.insert_resource(Gravity::ZERO);
+    app.insert_resource(Time::<Fixed>::from_duration(Duration::from_secs_f32(
+        TIMESTEP,
+    )));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+        TIMESTEP,
+    )));
+    app.finish();
+    app
+}
+
+/// Spawns a dynamic body. `Position` must be part of the spawn: Avian sets up
+/// the physics transform when `RigidBody` is added.
+#[cfg(feature = "f64")]
+fn spawn_body(app: &mut App, position: Position) -> EntityWorldMut<'_> {
+    app.world_mut().spawn((
+        RigidBody::Dynamic,
+        position,
+        Mass(1.0),
+        #[cfg(feature = "2d")]
+        AngularInertia(1.0),
+        #[cfg(feature = "3d")]
+        AngularInertia::new(Vec3::ONE),
+    ))
+}
+
+/// A body far from the origin moves by less than one `f32` step per physics step.
+/// With `f64`, `Position` must keep that movement, although `Transform` cannot.
+#[cfg(feature = "f64")]
+#[test]
+fn f64_position_keeps_precision_far_from_origin() {
+    // At 1e7 m, the f32 step is 1 m. One physics step at 1 m/s moves 1/64 m.
+    const START: Real = 1.0e7;
+
+    let mut app = create_app();
+    let body = spawn_body(&mut app, Position(RVector::X * START))
+        .insert(LinearVelocity(Vector::X))
+        .id();
+
+    for _ in 0..65 {
+        app.update();
+    }
+
+    let elapsed = app.world().resource::<Time<Physics>>().elapsed_secs_f64();
+    let position = app.world().get::<Position>(body).unwrap();
+    assert!(elapsed > 0.5, "the physics did not run: {elapsed} s");
+    assert!(
+        (position.x - (START + elapsed)).abs() < 1e-6,
+        "position.x = {}, expected {}",
+        position.x,
+        START + elapsed
+    );
+}
+
+/// Far from the origin, a change of `Transform` must still move `Position`.
+#[cfg(feature = "f64")]
+#[test]
+fn f64_transform_change_far_from_origin_moves_position() {
+    // Not exact in f32: `Transform` holds 1e7, `Position` holds 1e7 + 0.25.
+    const START: Real = 1.0e7 + 0.25;
+    const TARGET: f32 = 2.0e7;
+
+    let mut app = create_app();
+    let body = spawn_body(&mut app, Position(RVector::X * START)).id();
+
+    app.update();
+    app.update();
+    assert_eq!(app.world().get::<Position>(body).unwrap().x, START);
+
+    app.world_mut()
+        .get_mut::<Transform>(body)
+        .unwrap()
+        .translation
+        .x = TARGET;
+    app.update();
+
+    assert_eq!(app.world().get::<Position>(body).unwrap().x, TARGET as Real);
 }
