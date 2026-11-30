@@ -597,6 +597,14 @@ impl<C: AnyCollider> NarrowPhase<'_, '_, C> {
                         break 'recycle;
                     }
 
+                    if body1_bundle.is_none()
+                        || body2_bundle.is_none()
+                        || collider1.is_sensor
+                        || collider2.is_sensor
+                    {
+                        break 'recycle;
+                    }
+
                     let Some(cache) = contacts.recycling_cache.as_ref() else {
                         // No previous contact data to recycle.
                         break 'recycle;

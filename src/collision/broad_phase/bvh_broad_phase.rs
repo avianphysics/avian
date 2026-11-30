@@ -259,7 +259,7 @@ fn query_tree(
             }
 
             // No collisions between colliders on the same body.
-            if proxy1.body == proxy2.body {
+            if proxy1.body.is_some() && proxy1.body == proxy2.body {
                 continue;
             }
 
