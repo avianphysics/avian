@@ -1,7 +1,4 @@
-use bevy::{
-    ecs::{entity_disabling::Disabled, query::QueryFilter},
-    prelude::*,
-};
+use bevy::{ecs::entity_disabling::Disabled, prelude::*};
 
 use super::{SolverBodies, SolverBody, SolverBodyIndex, SolverBodyInertia};
 use crate::{
@@ -55,50 +52,9 @@ impl Plugin for SolverBodyPlugin {
         // Add a solver body for each dynamic and kinematic rigid body
         // when the associated rigid body is enabled or woken up.
         app.add_observer(
-            |trigger: On<Remove<RigidBodyDisabled>>,
-             rb_query: Query<(&RigidBody, Has<SolverBodyIndex>), Without<Sleeping>>,
-             solver_bodies: ResMut<SolverBodies>,
-             commands: Commands| {
-                add_solver_body::<Without<Sleeping>>(
-                    In(trigger.entity),
-                    rb_query,
-                    solver_bodies,
-                    commands,
-                );
-            },
-        );
-        app.add_observer(
-            |trigger: On<Remove<Disabled>>,
-             rb_query: Query<
-                (&RigidBody, Has<SolverBodyIndex>),
-                (
-                    // The body still has `Disabled` at this point,
-                    // and we need to include it in the query to match against the entity.
-                    With<Disabled>,
-                    Without<RigidBodyDisabled>,
-                    Without<Sleeping>,
-                ),
-            >,
-             solver_bodies: ResMut<SolverBodies>,
-             commands: Commands| {
-                add_solver_body::<(
-                    With<Disabled>,
-                    Without<RigidBodyDisabled>,
-                    Without<Sleeping>,
-                )>(In(trigger.entity), rb_query, solver_bodies, commands);
-            },
-        );
-        app.add_observer(
-            |trigger: On<Remove<Sleeping>>,
-             rb_query: Query<(&RigidBody, Has<SolverBodyIndex>), Without<RigidBodyDisabled>>,
-             solver_bodies: ResMut<SolverBodies>,
-             commands: Commands| {
-                add_solver_body::<Without<RigidBodyDisabled>>(
-                    In(trigger.entity),
-                    rb_query,
-                    solver_bodies,
-                    commands,
-                );
+            |trigger: On<Remove<(Disabled, RigidBodyDisabled, Sleeping)>>,
+             mut commands: Commands| {
+                add_solver_body(trigger.entity, &mut commands);
             },
         );
 
@@ -155,48 +111,55 @@ impl Plugin for SolverBodyPlugin {
 
 fn on_insert_rigid_body(
     trigger: On<Insert<RigidBody>>,
-    bodies: Query<(&RigidBody, Has<SolverBodyIndex>), RigidBodyActiveFilter>,
+    bodies: Query<&RigidBody, RigidBodyActiveFilter>,
     index_query: Query<&mut SolverBodyIndex>,
     mut solver_bodies: ResMut<SolverBodies>,
     mut commands: Commands,
 ) {
     let entity = trigger.entity;
-    let Ok((rb, has_solver_body)) = bodies.get(entity) else {
+    let Ok(rb) = bodies.get(entity) else {
         return;
     };
 
-    if rb.is_static() && has_solver_body {
+    if rb.is_static() {
         // Remove the solver body if the rigid body is now static.
         remove_solver_body_inner(entity, index_query, &mut solver_bodies, &mut commands);
-    } else if !rb.is_static() && !has_solver_body {
+    } else {
         // Create a new solver body if the rigid body is dynamic or kinematic.
-        add_solver_body_inner(entity, &mut solver_bodies, &mut commands);
+        add_solver_body(entity, &mut commands);
     }
 }
 
-fn add_solver_body<F: QueryFilter>(
-    In(entity): In<Entity>,
-    rb_query: Query<(&RigidBody, Has<SolverBodyIndex>), F>,
-    mut solver_bodies: ResMut<SolverBodies>,
-    mut commands: Commands,
-) {
-    if let Ok((rb, has_solver_body)) = rb_query.get(entity) {
-        if rb.is_static() || has_solver_body {
-            return;
-        }
+/// Queues a command that pushes a new solver body for `entity` and inserts its [`SolverBodyIndex`].
+///
+/// Both happen in the same command so that a valid index always has a matching entry
+/// in [`SolverBodies`]. The command does nothing if `entity` is not an active dynamic
+/// or kinematic body when it is applied, or if it already has a solver body.
+fn add_solver_body(entity: Entity, commands: &mut Commands) {
+    commands
+        .entity(entity)
+        .queue_silenced(move |mut entity_mut: EntityWorldMut| {
+            let is_active = entity_mut
+                .get::<RigidBody>()
+                .is_some_and(|rb| !rb.is_static())
+                && !entity_mut.contains::<RigidBodyDisabled>()
+                && !entity_mut.contains::<Disabled>()
+                && !entity_mut.contains::<Sleeping>();
+            let has_solver_body = entity_mut
+                .get::<SolverBodyIndex>()
+                .is_some_and(SolverBodyIndex::is_valid);
 
-        add_solver_body_inner(entity, &mut solver_bodies, &mut commands);
-    }
-}
+            if !is_active || has_solver_body {
+                return;
+            }
 
-/// Pushes a new solver body for `entity` and inserts its [`SolverBodyIndex`] component.
-fn add_solver_body_inner(
-    entity: Entity,
-    solver_bodies: &mut SolverBodies,
-    commands: &mut Commands,
-) {
-    let index = solver_bodies.push(entity, SolverBody::default(), SolverBodyInertia::default());
-    commands.entity(entity).try_insert(index);
+            let index = entity_mut.resource_mut::<SolverBodies>().push(
+                entity,
+                SolverBody::default(),
+                SolverBodyInertia::default(),
+            );
+            entity_mut.insert(index);
+        });
 }
 
 fn remove_solver_body(
@@ -209,19 +172,24 @@ fn remove_solver_body(
 }
 
 /// Swap-removes the solver body of `entity` from the [`SolverBodies`] resource, fixes up the
-/// [`SolverBodyIndex`] of the body swapped into its slot, and removes the index component.
+/// [`SolverBodyIndex`] of the body swapped into its slot, and invalidates the index of `entity`.
+///
+/// The index component itself is removed by a queued command. Until then the invalid index
+/// makes repeated calls a no-op.
 fn remove_solver_body_inner(
     entity: Entity,
     mut index_query: Query<&mut SolverBodyIndex>,
     solver_bodies: &mut SolverBodies,
     commands: &mut Commands,
 ) {
-    let Ok(index) = index_query.get(entity).copied() else {
+    let Ok(mut index_mut) = index_query.get_mut(entity) else {
         return;
     };
+    let index = *index_mut;
     if !index.is_valid() {
         return;
     }
+    *index_mut = SolverBodyIndex::INVALID;
 
     // Swap-remove the body. If another body was swapped into this slot, update its index.
     if let Some(swapped_entity) = solver_bodies.swap_remove(index)
@@ -230,7 +198,17 @@ fn remove_solver_body_inner(
         *swapped_index = index;
     }
 
-    commands.entity(entity).try_remove::<SolverBodyIndex>();
+    commands
+        .entity(entity)
+        .queue_silenced(|mut entity: EntityWorldMut| {
+            // A new solver body may have been added for the entity in the meantime.
+            if entity
+                .get::<SolverBodyIndex>()
+                .is_some_and(|index| !index.is_valid())
+            {
+                entity.remove::<SolverBodyIndex>();
+            }
+        });
 }
 
 fn prepare_solver_bodies(
@@ -444,5 +422,75 @@ mod tests {
 
         // The dynamic rigid body should have a solver body again.
         assert!(has_solver_body(&app, entity1));
+    }
+
+    #[test]
+    fn rigid_body_removed_before_solver_body_is_added() {
+        let mut app = create_app();
+
+        // `Add` observers run before `Insert` observers, so the removal
+        // is queued before the solver body is added.
+        app.add_observer(|add: On<Add<RigidBody>>, mut commands: Commands| {
+            commands.entity(add.entity).remove::<RigidBody>();
+        });
+
+        let entity = app.world_mut().spawn(RigidBody::Dynamic).id();
+
+        // No solver body should be left behind for the entity.
+        assert!(app.world().resource::<SolverBodies>().is_empty());
+        assert!(app.world().get::<SolverBodyIndex>(entity).is_none());
+    }
+
+    #[test]
+    fn solver_body_index_is_valid_after_other_body_is_removed() {
+        let mut app = create_app();
+
+        let entity1 = app.world_mut().spawn(RigidBody::Dynamic).id();
+
+        // Remove the first body while the second one is being added.
+        // `Add` observers run before `Insert` observers, so the removal
+        // is queued before the solver body of the second body is added.
+        app.add_observer(move |_: On<Add<RigidBody>>, mut commands: Commands| {
+            commands.entity(entity1).remove::<RigidBody>();
+        });
+
+        let entity2 = app.world_mut().spawn(RigidBody::Dynamic).id();
+
+        assert!(!has_solver_body(&app, entity1));
+        assert!(has_solver_body(&app, entity2));
+
+        // The index of the second body should point to its own solver body.
+        let index = *app.world().get::<SolverBodyIndex>(entity2).unwrap();
+        let solver_bodies = app.world().resource::<SolverBodies>();
+        assert_eq!(solver_bodies.len(), 1);
+        assert_eq!(solver_bodies.get_entity(index), Some(entity2));
+
+        app.world_mut().entity_mut(entity2).remove::<RigidBody>();
+
+        assert!(app.world().resource::<SolverBodies>().is_empty());
+        assert!(app.world().get::<SolverBodyIndex>(entity2).is_none());
+    }
+
+    #[test]
+    fn solver_body_index_is_kept_when_rigid_body_is_added_back() {
+        let mut app = create_app();
+
+        // `Discard` observers run before `Remove` observers, so the rigid body
+        // is added back before the old index component is removed.
+        app.add_observer(
+            |discard: On<bevy::ecs::lifecycle::Discard<RigidBody>>, mut commands: Commands| {
+                commands.entity(discard.entity).insert(RigidBody::Dynamic);
+            },
+        );
+
+        let entity = app.world_mut().spawn(RigidBody::Dynamic).id();
+        app.world_mut().entity_mut(entity).remove::<RigidBody>();
+
+        assert!(has_solver_body(&app, entity));
+
+        let index = *app.world().get::<SolverBodyIndex>(entity).unwrap();
+        let solver_bodies = app.world().resource::<SolverBodies>();
+        assert_eq!(solver_bodies.len(), 1);
+        assert_eq!(solver_bodies.get_entity(index), Some(entity));
     }
 }
