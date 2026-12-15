@@ -29,9 +29,9 @@ use bevy::{
 /// The results of a shapecast are in an arbitrary order by default. You can iterate over them in the order of
 /// distance with the [`ShapeHits::iter_sorted`] method.
 ///
-/// You can configure the maximum amount of hits for a shapecast using `max_hits`. By default this is unbounded,
-/// so you will get all hits. When the number or complexity of colliders is large, this can be very
-/// expensive computationally. Set the value to whatever works best for your case.
+/// You can configure the maximum amount of hits for a shapecast using `max_hits`. By default it's one, so you'll
+/// only get the closest one. When the number or complexity of colliders is large, computing many hits can be
+/// very expensive, so you should set it to the lowest number that works for your case.
 ///
 /// Note that when there are more hits than `max_hits`, **some hits will be missed**.
 /// To guarantee that the closest hit is included, you should set `max_hits` to one or a value that
