@@ -1541,6 +1541,9 @@ type VerticesIndices = (Vec<RVector>, Vec<[u32; 3]>);
 
 #[cfg(feature = "collider-from-mesh")]
 fn extract_mesh_vertices_indices(mesh: &Mesh) -> Option<VerticesIndices> {
+    if mesh.primitive_topology() != bevy::mesh::PrimitiveTopology::TriangleList {
+        return None;
+    }
     let vertices = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?;
     let indices = mesh.indices()?;
 
